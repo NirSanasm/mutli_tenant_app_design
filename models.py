@@ -1,0 +1,48 @@
+import uuid
+from sqlalchemy import Column, String, DateTime, Index, ForeignKey
+from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.orm import relationship, DeclarativeBase
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Project(Base):
+    __tablename__ = 'projects'
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id = Column(UUID(as_uuid=True), nullable=False)
+    name = Column(String(255), nullable=False)
+
+    tasks = relationship("Task", back_populates="project", cascade="all, delete-orphan")
+
+    __table_args__ = (
+        Index("idx_projects_tenant_id", "tenant_id"),
+    )
+
+
+class ProjectMember(Base):
+    __tablename__ = 'project_members'
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    project_id = Column(UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    user_id = Column(UUID(as_uuid=True), nullable=False)
+
+    __table_args__ = (
+        Index("idx_project_members_user_project", "user_id", "project_id"),
+    )
+
+class Task(Base):
+    __tablename__ = "tasks"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id = Column(UUID(as_uuid=True), nullable=False)
+    project_id = Column(UUID(as_uuid=True), ForeignKey("projects.id"), nullable=False )
+    title = Column(String(255), nullable=False)
+    status = Column(String(50), nullable=False, default="pending")
+    assignee_id = Column(UUID(as_uuid=True), nullable=True)
+    project = relationship("Project", back_populates="tasks")
+    __table_args__ = (
+        Index("idx_tasks_tenant_id", "tenant_id", "project_id"),
+        Index("idx_tasks_project_id","tenant_id", "project_id")
+    )
