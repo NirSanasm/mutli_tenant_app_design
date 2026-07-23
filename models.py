@@ -6,6 +6,21 @@ from sqlalchemy.orm import relationship, DeclarativeBase
 class Base(DeclarativeBase):
     pass
 
+class User(Base):
+    __tablename__ = 'users'
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    email = Column(String(255), unique=True, nullable=False)
+    hashed_password = Column(String(255), nullable=False)
+    tenant_id = Column(UUID(as_uuid=True), nullable=False)
+
+    project_memberships = relationship("ProjectMember", back_populates="user", cascade="all, delete-orphan")
+    assigned_tasks = relationship("Task", back_populates="assignee")
+
+    __table_args__ = (
+        Index("idx_users_email", "email"),
+        Index("idx_users_tenant_id", "tenant_id"),
+    )
 
 class Project(Base):
     __tablename__ = 'projects'
@@ -15,6 +30,7 @@ class Project(Base):
     name = Column(String(255), nullable=False)
 
     tasks = relationship("Task", back_populates="project", cascade="all, delete-orphan")
+    members = relationship("ProjectMember", back_populates="project", cascade="all, delete-orphan")
 
     __table_args__ = (
         Index("idx_projects_tenant_id", "tenant_id"),
@@ -26,7 +42,10 @@ class ProjectMember(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     project_id = Column(UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
-    user_id = Column(UUID(as_uuid=True), nullable=False)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+
+    project = relationship("Project", back_populates="members")
+    user = relationship("User", back_populates="project_memberships")
 
     __table_args__ = (
         Index("idx_project_members_user_project", "user_id", "project_id"),
@@ -40,8 +59,11 @@ class Task(Base):
     project_id = Column(UUID(as_uuid=True), ForeignKey("projects.id"), nullable=False )
     title = Column(String(255), nullable=False)
     status = Column(String(50), nullable=False, default="pending")
-    assignee_id = Column(UUID(as_uuid=True), nullable=True)
+    assignee_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
+
     project = relationship("Project", back_populates="tasks")
+    assignee = relationship("User", back_populates="assigned_tasks")
+
     __table_args__ = (
         Index("idx_tasks_tenant_id", "tenant_id", "project_id"),
         Index("idx_tasks_project_id","tenant_id", "project_id")
