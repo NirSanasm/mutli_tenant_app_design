@@ -52,11 +52,24 @@ async def get_current_user_context(token: Annotated[str, Depends(oauth2_scheme)]
     
     return SecurityContext(tenant_id=tenant_id, user_id=user_id)
 
+# async def get_db(context: Annotated[SecurityContext, Depends(get_current_user_context)]) -> AsyncGenerator[AsyncSession, None]:
+#     async with async_session() as session:
+#         # Set tenant and user context for the session
+#         # Use is_local=True (third param) to ensure it stays within the current transaction
+#         # But we want it for the whole session here if possible, though in async we often use one transaction per request
+#         await session.execute(text("SELECT set_config('app.current_tenant_id', :tenant_id, false)"), {"tenant_id": str(context.tenant_id)})
+#         await session.execute(text("SELECT set_config('app.current_user_id', :user_id, false)"), {"user_id": str(context.user_id)})
+#         yield session
+
+
 async def get_db(context: Annotated[SecurityContext, Depends(get_current_user_context)]) -> AsyncGenerator[AsyncSession, None]:
     async with async_session() as session:
-        # Set tenant and user context for the session
-        # Use is_local=True (third param) to ensure it stays within the current transaction
-        # But we want it for the whole session here if possible, though in async we often use one transaction per request
+        # Set the variables
         await session.execute(text("SELECT set_config('app.current_tenant_id', :tenant_id, false)"), {"tenant_id": str(context.tenant_id)})
         await session.execute(text("SELECT set_config('app.current_user_id', :user_id, false)"), {"user_id": str(context.user_id)})
+        
+        # TEMPORARY DEBUG: Ask Postgres what it thinks the variables are in THIS session
+        tenant_check = await session.execute(text("SELECT current_setting('app.current_tenant_id', true)"))
+        print(f"🔍 DEBUG RLS -> Postgres sees tenant: {tenant_check.scalar()}")
+        
         yield session

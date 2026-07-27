@@ -6,9 +6,9 @@ from datetime import timedelta
 from uuid import UUID, uuid4
 from pydantic import BaseModel, EmailStr
 from contextlib import asynccontextmanager
-
+from models import ProjectMember
 from database import async_session, engine
-from models import Base, User
+from models import Base, User, Task, Project
 from dependencies import (
     get_password_hash, 
     verify_password, 
@@ -19,14 +19,15 @@ from dependencies import (
     get_current_user_context
 )
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
+# @asynccontextmanager
+# async def lifespan(app: FastAPI):
+#     pass
     # Create tables if they don't exist
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    yield
+    # async with engine.begin() as conn:
+    #     await conn.run_sync(Base.metadata.create_all)
+    # yield
 
-app = FastAPI(lifespan=lifespan)
+app = FastAPI()
 
 
 class UserCreate(BaseModel):
@@ -41,6 +42,24 @@ class UserResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+class TaskCreate(BaseModel):
+    title: str
+    project_id: UUID
+    assignee_id: UUID | None = None
+
+
+class TaskResponse(BaseModel):
+    id: UUID
+    title: str
+    project_id: UUID
+    assignee_id: UUID | None
+    status: str
+
+
+    class Config:
+        from_attributes = True # Allows converting SQLAlchemy model to Pydantic
+
 
 class Token(BaseModel):
     access_token: str
@@ -100,3 +119,88 @@ async def get_projects(db: AsyncSession = Depends(get_db)):
     from models import Project
     result = await db.execute(select(Project))
     return result.scalars().all()
+
+@app.get("/tasks")
+async def get_tasks(db: AsyncSession = Depends(get_db)):
+    # This will automatically be filtered by tenant_id and project membership if RLS is enabled in DB
+    from models import Task
+    result = await db.execute(select(Task))
+    return result.scalars().all()
+
+@app.post("/create_project")
+async def create_project(name:str, db: AsyncSession = Depends(get_db), current_user_context: SecurityContext = Depends(get_current_user_context)):
+    from models import Project
+    new_project = Project(
+        name=name,
+        tenant_id=UUID(current_user_context.tenant_id)
+    )
+    # Ensure the new project gets an ID before committing
+    db.add(new_project)
+    await db.flush()  # Flush to get the new project ID 
+    new_project_member = ProjectMember(
+        project_id=new_project.id,
+        user_id=UUID(current_user_context.user_id)
+    )
+    db.add(new_project_member)
+    await db.commit()
+    await db.refresh(new_project)
+    return new_project
+
+
+@app.post("/tasks", response_model=TaskResponse, status_code=status.HTTP_201_CREATED)
+async def add_task_to_project(
+    task_in: TaskCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user_context: SecurityContext = Depends(get_current_user_context)
+):
+    
+    project_result = await db.execute(
+        select(Project).where(Project.id == task_in.project_id)
+    )
+    project = project_result.scalar_one_or_none()
+    
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    if str(project.tenant_id) != current_user_context.tenant_id:
+        raise HTTPException(status_code=403, detail="Project does not belong to your tenant")
+        
+    user_member_result = await db.execute(
+        select(ProjectMember).where(
+            ProjectMember.project_id == task_in.project_id,
+            ProjectMember.user_id == current_user_context.user_id
+        )
+    )
+    if not user_member_result.scalar_one_or_none():
+        raise HTTPException(status_code=403, detail="You are not a member of this project")
+
+    if task_in.assignee_id:
+        assignee_result = await db.execute(select(ProjectMember).where(
+            ProjectMember.project_id == task_in.project_id,
+            ProjectMember.user_id == task_in.assignee_id
+        ))
+        if not assignee_result.scalar_one_or_none():
+            raise HTTPException(status_code=400, detail="Assignee is not a member of the project")
+
+    new_task = Task(
+        title=task_in.title,
+        project_id=task_in.project_id,
+        tenant_id=UUID(current_user_context.tenant_id),
+        assignee_id=task_in.assignee_id,
+       
+    )
+
+    db.add(new_task)
+    
+    try:
+        await db.commit()
+        await db.refresh(new_task)
+    except Exception as e:
+        await db.rollback() # <--- Good practice to rollback on unexpected DB errors
+        import logging
+        logging.error(f"Database error while creating task: {e}", exc_info=True)
+        
+        # Temporarily return the actual error in the response so we can see it in Postman/curl
+        raise HTTPException(status_code=500, detail=f"Failed to create task: {str(e)}")
+
+    return new_task 
