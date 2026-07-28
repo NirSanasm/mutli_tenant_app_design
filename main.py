@@ -204,3 +204,5 @@ async def add_task_to_project(
         raise HTTPException(status_code=500, detail=f"Failed to create task: {str(e)}")
 
     return new_task 
+
+

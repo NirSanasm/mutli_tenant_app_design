@@ -1,10 +1,22 @@
 import uuid
-from sqlalchemy import Column, String, DateTime, Index, ForeignKey
+import enum
+from sqlalchemy import Column, Enum, String, DateTime, Index, ForeignKey, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship, DeclarativeBase
 
 class Base(DeclarativeBase):
     pass
+
+
+class ProjectRoleEnum(str, enum.Enum):
+    admin = "admin"
+    manager = "manager"
+    member = "member"
+
+# enum for user roles
+class UserRoleEnum(str, enum.Enum):
+    admin = "admin"
+    not_admin = "not_admin"
 
 class User(Base):
     __tablename__ = 'users'
@@ -13,6 +25,7 @@ class User(Base):
     email = Column(String(255), unique=True, nullable=False)
     hashed_password = Column(String(255), nullable=False)
     tenant_id = Column(UUID(as_uuid=True), nullable=False)
+    tenant_role = Column(Enum(UserRoleEnum), nullable=False, default=UserRoleEnum.not_admin)
 
     project_memberships = relationship("ProjectMember", back_populates="user", cascade="all, delete-orphan")
     assigned_tasks = relationship("Task", back_populates="assignee")
@@ -36,19 +49,30 @@ class Project(Base):
         Index("idx_projects_tenant_id", "tenant_id"),
     )
 
-
 class ProjectMember(Base):
-    __tablename__ = 'project_members'
+    __tablename__ = "project_members"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    project_id = Column(UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
-    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    project_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    user_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
     tenant_id = Column(UUID(as_uuid=True))
+    role = Column(
+        Enum(ProjectRoleEnum), nullable=False, default=ProjectRoleEnum.member
+    )
 
     project = relationship("Project", back_populates="members")
     user = relationship("User", back_populates="project_memberships")
 
     __table_args__ = (
+        UniqueConstraint("user_id", "project_id", name="uq_project_members_user_project"),
         Index("idx_project_members_user_project", "user_id", "project_id"),
     )
 
