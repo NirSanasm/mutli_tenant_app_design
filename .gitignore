@@ -4,3 +4,7 @@ __pycache__/
 
 .venv
 
+
+db_changes.txt
+
+test.py

@@ -18,6 +18,12 @@ class UserRoleEnum(str, enum.Enum):
     admin = "admin"
     not_admin = "not_admin"
 
+class InvitationStatusEnum(str, enum.Enum):
+    pending = "pending"
+    accepted = "accepted"
+    expired = "expired"
+    revoked = "revoked"
+
 class User(Base):
     __tablename__ = 'users'
 
@@ -92,4 +98,27 @@ class Task(Base):
     __table_args__ = (
         Index("idx_tasks_tenant_id", "tenant_id", "project_id"),
         Index("idx_tasks_project_id","tenant_id", "project_id")
+    )
+
+
+class Invitation(Base):
+    __tablename__ = "invitations"
+
+    id = Column(UUID(as_uuid=True), primary_key = True, default=uuid.uuid4)
+    tenant_id = Column(UUID(as_uuid=True), nullable=False)
+    email = Column(String(255), nullable=False)
+    tenant_role = Column(Enum(UserRoleEnum), nullable=False, default=UserRoleEnum.not_admin)
+
+    invited_by = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False  )
+    token_hash = Column(String(255), nullable=False)
+    status = Column(Enum(InvitationStatusEnum), nullable=False, default=InvitationStatusEnum.pending)
+    expires_at = Column(DateTime, nullable=False)
+    accepted_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, nullable=False)
+
+    inviter = relationship("User", foreign_keys=[invited_by])
+
+    __table_args__ = (
+        Index("idx_invitations_tenant_id", "tenant_id"),
+        Index("idx_invitations_email", "email"),
     )
