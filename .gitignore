@@ -8,3 +8,5 @@ __pycache__/
 db_changes.txt
 
 test.py
+
+send_emails.log

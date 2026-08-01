@@ -73,3 +73,13 @@ async def get_db(context: Annotated[SecurityContext, Depends(get_current_user_co
         print(f"🔍 DEBUG RLS -> Postgres sees tenant: {tenant_check.scalar()}")
         
         yield session
+
+async def get_db_public() -> AsyncGenerator[AsyncSession, None]:
+    """
+    For endpoints with no authenticated identity yet — e.g. signup,
+    login, accept-invitation. No tenant/user session vars are set,
+    so RLS-protected tables are inaccessible except through
+    SECURITY DEFINER functions built for this purpose.
+    """
+    async with async_session() as session:
+        yield session

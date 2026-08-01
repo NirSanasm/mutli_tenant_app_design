@@ -1,0 +1,27 @@
+
+============================================================
+[LOCAL DEV EMAIL]
+Timestamp : 2026-08-01 05:54:59 UTC
+To        : test4@test.com
+Subject   : You have been invited to join!
+Token     : 7BiCvBqGJRRPzVzf0LUhPKH2vqjYIYHMgNFQwV66Qgw
+Accept Link: http://127.0.0.1:8000/invitation/accept?token=7BiCvBqGJRRPzVzf0LUhPKH2vqjYIYHMgNFQwV66Qgw
+============================================================
+
+============================================================
+[LOCAL DEV EMAIL]
+Timestamp : 2026-08-01 09:21:19 UTC
+To        : test5@test.com
+Subject   : You have been invited to join!
+Token     : 3jo9zSi5q9T4GuzRznWhL6k98m7ids0Nsfko1QfpGe4
+Accept Link: http://127.0.0.1:8000/invitation/accept?token=3jo9zSi5q9T4GuzRznWhL6k98m7ids0Nsfko1QfpGe4
+============================================================
+
+============================================================
+[LOCAL DEV EMAIL]
+Timestamp : 2026-08-01 09:57:56 UTC
+To        : test6@test.com
+Subject   : You have been invited to join!
+Token     : yI4BSy27O5Y_mOFVb5ZEIcM8KJhGsS7Ck24mcqP4BMU
+Accept Link: http://127.0.0.1:8000/invitation/accept?token=yI4BSy27O5Y_mOFVb5ZEIcM8KJhGsS7Ck24mcqP4BMU
+============================================================

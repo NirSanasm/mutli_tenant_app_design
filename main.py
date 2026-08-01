@@ -1,8 +1,9 @@
 from fastapi import BackgroundTasks, FastAPI, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordRequestForm
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, text
-from datetime import timedelta
+from datetime import timedelta, datetime
 from uuid import UUID, uuid4
 from pydantic import BaseModel, EmailStr
 from contextlib import asynccontextmanager
@@ -15,6 +16,7 @@ from dependencies import (
     create_access_token, 
     settings,
     get_db,
+    get_db_public,
     SecurityContext,
     get_current_user_context
 )
@@ -585,7 +587,7 @@ async def update_task(
 @app.post('/invitations')
 async def create_invitation(
     payload: InviteCreate,
-    backgroud_tasks: BackgroundTasks,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
     current_user: SecurityContext = Depends(get_current_user_context)
 ):
@@ -615,21 +617,22 @@ async def create_invitation(
             detail="User with this email already exists"
         )
     raw_token, token_hash = generate_invite_token()
-    expires_at = datetime.utcnow() + timedelta(days=7)
+    expires_at = datetime.datetime.utcnow() + timedelta(days=7)
 
     stmt = (pg_insert(Invitation).values(
         tenant_id = current_user.tenant_id,
         email = payload.email,
         tenant_role = payload.tenant_role,
-        invited_by = current_user.id,
+        invited_by = current_user.user_id,
         token_hash = token_hash,
         status = InvitationStatusEnum.pending,
         expires_at = expires_at,
+        created_at = datetime.datetime.utcnow(),
     )
     .on_conflict_do_update(
         index_elements=["tenant_id", "email"],
         index_where=text("status = 'pending'"),
-        set = {"token_hash":token_hash, "expires_at":expires_at},
+        set_ = {"token_hash":token_hash, "expires_at":expires_at},
     )
 
 
@@ -638,43 +641,31 @@ async def create_invitation(
     await db.execute(stmt)
     await db.commit()
 
-    backgroud_tasks.add_task(send_invite_email, payload.email, raw_token)
+    background_tasks.add_task(send_invite_email, payload.email, raw_token)
     return {"message":"Invitation sent"}
 
 
 @app.post('/invitation/accept')
-async def accept_invitation(payload: InviteAccept, db: AsyncSession = Depends(get_db)):
+async def accept_invitation(payload: InviteAccept, db: AsyncSession = Depends(get_db_public)):
     token_hash = hash_token(payload.token)
-    result = await db.execute(
-        select(Invitation)
-        .where(Invitation.token_hash == token_hash, Invitation.status == InvitationStatusEnum.pending)
-        .with_for_update()
-    )
+    hashed_pw = get_password_hash(payload.password)
 
-    invite = result.scalars_one_or_none()
-
-    if not invite:
-        raise HTTPException(400, "Invalid or already used invitation")
-    if invite.expires_at < datetime.utcnow():
-        invite.status = InvitationStatusEnum.expired
+    try:
+        result = await db.execute(
+            text("SELECT * FROM app.accept_invitation(:token_hash, :hashed_password)"),
+            {"token_hash": token_hash, "hashed_password": hashed_pw},
+        )
+        row = result.one()
         await db.commit()
-        raise HTTPException(400, "invitation has expired")
-    existing = await db.execute(select(User).where(User.email == invite.email))
-    if existing.scalar_one_or_none():
-        raise HTTPException(409, "A user with this email already exists")
+    except DBAPIError as e:
+        await db.rollback()
+        code = getattr(e.orig, "sqlstate", None)
+        if code == "P0001":
+            raise HTTPException(400, "Invalid or already used invitation")
+        if code == "P0002":
+            raise HTTPException(400, "Invitation has expired")
+        if code == "P0003":
+            raise HTTPException(409, "A user with this email already exists")
+        raise
 
-    new_user = User(
-        email = invite.email,
-        hashed_password=get_password_hash(payload.password),
-        tenant_id = invite.tenant_id,
-        tenant_role = invite.tenant_role
-    )
-
-    db.add(new_user)
-
-    invite.status = InvitationStatusEnum.accepted
-    invite.accepted_at = datetime.utcnow()
-
-    await db.commit()
-    await db.refresh(new_user)
-    return {"message":"account created", "user_id": new_user.id}
+    return {"message": "account created", "user_id": row.user_id}
