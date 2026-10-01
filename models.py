@@ -32,6 +32,7 @@ class User(Base):
     hashed_password = Column(String(255), nullable=False)
     tenant_id = Column(UUID(as_uuid=True), nullable=False)
     tenant_role = Column(Enum(UserRoleEnum), nullable=False, default=UserRoleEnum.not_admin)
+    tenant_name = Column(String(255), nullable=False)
 
     project_memberships = relationship("ProjectMember", back_populates="user", cascade="all, delete-orphan")
     assigned_tasks = relationship("Task", back_populates="assignee")

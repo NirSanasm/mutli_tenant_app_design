@@ -31,18 +31,30 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
     #     await conn.run_sync(Base.metadata.create_all)
     # yield
 
-app = FastAPI()
+from fastapi.middleware.cors import CORSMiddleware
+
+app = FastAPI(title="Multi-Tenant Task Platform")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 class UserCreate(BaseModel):
     email: EmailStr
     password: str
     tenant_id: UUID
+    tenant_name: str
 
 class UserResponse(BaseModel):
     id: UUID
     email: EmailStr
     tenant_id: UUID
+    tenant_role: UserRoleEnum | None = None
 
     class Config:
         from_attributes = True
@@ -115,7 +127,8 @@ async def register(user_in: UserCreate):
         new_user = User(
             email=user_in.email,
             hashed_password=get_password_hash(user_in.password),
-            tenant_id=user_in.tenant_id
+            tenant_id=user_in.tenant_id,
+            tenant_name=user_in.tenant_name
         )
         session.add(new_user)
         await session.commit()
@@ -161,6 +174,14 @@ async def read_users_me(
     result = await db.execute(select(User).where(User.id == UUID(current_user_context.user_id)))
     user = result.scalar_one_or_none()
     return user
+
+@app.get("/users", response_model=list[UserResponse])
+async def get_tenant_users(
+    db: AsyncSession = Depends(get_db),
+    current_user_context: SecurityContext = Depends(get_current_user_context)
+):
+    result = await db.execute(select(User))
+    return result.scalars().all()
 
 @app.get("/projects")
 async def get_projects(db: AsyncSession = Depends(get_db)):
