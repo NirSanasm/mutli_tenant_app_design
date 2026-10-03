@@ -1,12 +1,24 @@
+# ── Environment & Secrets ────────────────────────────────────────────────────
 .env
+.env.*
+!.env.example
 
+# ── Python ───────────────────────────────────────────────────────────────────
 __pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
 
-.venv
+# ── Logs ─────────────────────────────────────────────────────────────────────
+*.log
+sent_emails.log
 
-
+# ── Local dev scratch files (NOT part of the codebase) ───────────────────────
 db_changes.txt
-
 test.py
+scratch/
 
-send_emails.log
+# ── IDE ───────────────────────────────────────────────────────────────────────
+.vscode/
+.idea/
