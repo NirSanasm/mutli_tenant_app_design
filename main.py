@@ -1,4 +1,5 @@
-from fastapi import BackgroundTasks, FastAPI, Depends, HTTPException, status
+import re
+from fastapi import BackgroundTasks, FastAPI, Depends, HTTPException, status, Request, Header, Form
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -9,7 +10,7 @@ from pydantic import BaseModel, EmailStr
 from contextlib import asynccontextmanager
 from models import ProjectMember, ProjectRoleEnum, UserRoleEnum, InvitationStatusEnum
 from database import async_session, engine
-from models import Base, User, Task, Project, Invitation
+from models import Base, User, Task, Project, Invitation, Tenant
 from dependencies import (
     get_password_hash, 
     verify_password, 
@@ -23,13 +24,38 @@ from dependencies import (
 import datetime
 from utils import generate_invite_token, hash_token, send_invite_email
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-# @asynccontextmanager
-# async def lifespan(app: FastAPI):
-#     pass
-    # Create tables if they don't exist
-    # async with engine.begin() as conn:
-    #     await conn.run_sync(Base.metadata.create_all)
-    # yield
+
+
+def slugify_subdomain(text: str) -> str:
+    """Generate a clean URL-friendly subdomain slug (lowercase alphanumeric and hyphens)."""
+    slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    return slug[:63] if slug else "workspace"
+
+
+def extract_subdomain(request: Request, x_tenant_slug: str | None = None) -> str | None:
+    """Extract tenant subdomain from headers or Host.
+    
+    Priority:
+    1. Explicit X-Tenant-Slug header (useful for dev proxies, test suites, API clients)
+    2. X-Forwarded-Host header (when behind reverse proxy like Nginx or Vite)
+    3. Host header (direct subdomain access, e.g. acme.localhost:5173 -> acme)
+    """
+    if x_tenant_slug and x_tenant_slug.strip():
+        return x_tenant_slug.strip().lower()
+
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
+    host = host.split(":")[0].strip().lower()
+    parts = host.split(".")
+
+    # e.g., acme.localhost -> acme
+    if len(parts) >= 2 and parts[-1] == "localhost" and parts[0] != "localhost":
+        return parts[0]
+    # e.g., acme.myplatform.com -> acme
+    if len(parts) >= 3 and parts[0] not in ("www", "api", "app"):
+        return parts[0]
+
+    return None
+
 
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -44,17 +70,30 @@ app.add_middleware(
 )
 
 
+class TenantResponse(BaseModel):
+    id: UUID
+    name: str
+    subdomain: str
+
+    class Config:
+        from_attributes = True
+
+
 class UserCreate(BaseModel):
     email: EmailStr
     password: str
-    tenant_id: UUID
     tenant_name: str
+    subdomain: str | None = None
+    tenant_id: UUID | None = None
+
 
 class UserResponse(BaseModel):
     id: UUID
     email: EmailStr
     tenant_id: UUID
     tenant_role: UserRoleEnum | None = None
+    tenant_name: str | None = None
+    tenant_subdomain: str | None = None
 
     class Config:
         from_attributes = True
@@ -121,58 +160,180 @@ class Token(BaseModel):
     access_token: str
     token_type: str
 
+@app.get("/tenants/by-subdomain/{subdomain}", response_model=TenantResponse)
+async def get_tenant_by_subdomain(subdomain: str, db: AsyncSession = Depends(get_db_public)):
+    """Public lookup endpoint: resolve organization details from a subdomain."""
+    clean_subdomain = subdomain.strip().lower()
+    result = await db.execute(
+        select(Tenant).where(Tenant.subdomain == clean_subdomain)
+    )
+    tenant = result.scalar_one_or_none()
+    if not tenant:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Organization with workspace '{clean_subdomain}' was not found.",
+        )
+    return tenant
+
+
+@app.get("/tenants/check-subdomain/{subdomain}")
+async def check_subdomain_availability(subdomain: str, db: AsyncSession = Depends(get_db_public)):
+    """Check whether a requested subdomain is available and valid for registration."""
+    clean_subdomain = subdomain.strip().lower()
+    valid = bool(re.match(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", clean_subdomain))
+    result = await db.execute(
+        select(Tenant).where(Tenant.subdomain == clean_subdomain)
+    )
+    is_taken = result.scalar_one_or_none() is not None
+    return {
+        "subdomain": clean_subdomain,
+        "available": not is_taken and valid,
+        "valid": valid,
+    }
+
+
 @app.post("/register", response_model=UserResponse)
 async def register(user_in: UserCreate):
+    """Register a new organization (tenant) and its initial administrator user.
+    
+    Generates or validates the dynamic subdomain slug, creates the Tenant record,
+    and initializes the first tenant admin user.
+    """
     async with async_session() as session:
-        # Check if user already exists
-        await session.execute(text("SELECT set_config('app.current_tenant_id', :tenant_id, false)"), {"tenant_id": str(user_in.tenant_id)})
+        subdomain = user_in.subdomain.strip().lower() if user_in.subdomain else slugify_subdomain(user_in.tenant_name)
+        if not re.match(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", subdomain):
+            raise HTTPException(
+                status_code=400,
+                detail="Subdomain must be 1-63 characters (lowercase letters, numbers, and hyphens), and cannot start or end with a hyphen."
+            )
 
-        result = await session.execute(select(User).where(User.email == user_in.email))
-        user = result.scalar_one_or_none()
-        if user:
-            raise HTTPException(status_code=400, detail="Email already registered")
-        
+        # Check if subdomain is already taken
+        result_tenant = await session.execute(
+            select(Tenant).where(Tenant.subdomain == subdomain)
+        )
+        if result_tenant.scalar_one_or_none():
+            raise HTTPException(
+                status_code=400,
+                detail=f"Organization workspace '{subdomain}' is already taken. Please choose another subdomain."
+            )
+
+        # Create Tenant
+        tenant_id = user_in.tenant_id or uuid4()
+        tenant = Tenant(
+            id=tenant_id,
+            name=user_in.tenant_name.strip(),
+            subdomain=subdomain,
+        )
+        session.add(tenant)
+        await session.flush()
+
+        # Set tenant context for RLS
+        await session.execute(
+            text("SELECT set_config('app.current_tenant_id', :tenant_id, false)"),
+            {"tenant_id": str(tenant_id)},
+        )
+
+        # Check if user already exists in this tenant
+        result_user = await session.execute(
+            select(User).where(User.email == user_in.email, User.tenant_id == tenant_id)
+        )
+        if result_user.scalar_one_or_none():
+            raise HTTPException(status_code=400, detail="Email already registered in this organization")
+
         new_user = User(
             email=user_in.email,
             hashed_password=get_password_hash(user_in.password),
-            tenant_id=user_in.tenant_id,
-            tenant_name=user_in.tenant_name
+            tenant_id=tenant_id,
+            tenant_role=UserRoleEnum.admin,
+            tenant_name=user_in.tenant_name.strip(),
         )
         session.add(new_user)
         await session.commit()
         await session.refresh(new_user)
-        return new_user
 
-from fastapi import Form
+        return UserResponse(
+            id=new_user.id,
+            email=new_user.email,
+            tenant_id=new_user.tenant_id,
+            tenant_role=new_user.tenant_role,
+            tenant_name=tenant.name,
+            tenant_subdomain=tenant.subdomain,
+        )
+
 
 @app.post("/token", response_model=Token)
 async def login_for_access_token(
+    request: Request,
     form_data: OAuth2PasswordRequestForm = Depends(),
-    tenant_id: str = Form(...),
+    tenant_id: str | None = Form(None),
+    subdomain: str | None = Form(None),
+    x_tenant_slug: str | None = Header(None, alias="X-Tenant-Slug"),
 ):
+    """Authenticate a user using their email and password within their organization.
+    
+    The organization is resolved dynamically from:
+    1. Subdomain form parameter or X-Tenant-Slug header
+    2. Subdomain extracted from Host / X-Forwarded-Host (e.g. acme.localhost:5173)
+    3. Optional tenant_id (kept for backward compatibility)
+    """
     async with async_session() as session:
-        # Set tenant context BEFORE querying — this is what makes RLS let the SELECT through
+        target_subdomain = subdomain or x_tenant_slug or extract_subdomain(request, x_tenant_slug)
+        resolved_tenant = None
+
+        if target_subdomain:
+            res = await session.execute(
+                select(Tenant).where(Tenant.subdomain == target_subdomain.lower().strip())
+            )
+            resolved_tenant = res.scalar_one_or_none()
+            if not resolved_tenant:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Organization workspace '{target_subdomain}' was not found. Please verify your workspace subdomain.",
+                )
+            resolved_tenant_id = resolved_tenant.id
+        elif tenant_id:
+            try:
+                t_uuid = UUID(tenant_id)
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Invalid tenant ID format")
+            res = await session.execute(select(Tenant).where(Tenant.id == t_uuid))
+            resolved_tenant = res.scalar_one_or_none()
+            resolved_tenant_id = t_uuid
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Organization workspace is required. Please sign in via your organization subdomain (e.g. acme.localhost:5173) or provide your workspace slug.",
+            )
+
+        # Set tenant context BEFORE querying — this satisfies RLS
         await session.execute(
             text("SELECT set_config('app.current_tenant_id', :tenant_id, false)"),
-            {"tenant_id": tenant_id},
+            {"tenant_id": str(resolved_tenant_id)},
         )
 
-        result = await session.execute(select(User).where(User.email == form_data.username))
+        result = await session.execute(
+            select(User).where(User.email == form_data.username, User.tenant_id == resolved_tenant_id)
+        )
         user = result.scalar_one_or_none()
 
         if not user or not verify_password(form_data.password, user.hashed_password):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Incorrect email or password",
+                detail="Incorrect email or password for this organization",
                 headers={"WWW-Authenticate": "Bearer"},
             )
 
         access_token_expires = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
         access_token = create_access_token(
-            data={"sub": str(user.id), "tenant_id": str(user.tenant_id)},
+            data={
+                "sub": str(user.id),
+                "tenant_id": str(user.tenant_id),
+                "tenant_subdomain": resolved_tenant.subdomain if resolved_tenant else None,
+            },
             expires_delta=access_token_expires
         )
         return {"access_token": access_token, "token_type": "bearer"}
+
 
 @app.get("/users/me", response_model=UserResponse)
 async def read_users_me(
@@ -181,7 +342,20 @@ async def read_users_me(
 ):
     result = await db.execute(select(User).where(User.id == UUID(current_user_context.user_id)))
     user = result.scalar_one_or_none()
-    return user
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    tenant_res = await db.execute(select(Tenant).where(Tenant.id == user.tenant_id))
+    tenant = tenant_res.scalar_one_or_none()
+
+    return UserResponse(
+        id=user.id,
+        email=user.email,
+        tenant_id=user.tenant_id,
+        tenant_role=user.tenant_role,
+        tenant_name=tenant.name if tenant else user.tenant_name,
+        tenant_subdomain=tenant.subdomain if tenant else current_user_context.tenant_subdomain,
+    )
 
 @app.get("/users", response_model=list[UserResponse])
 async def get_tenant_users(
@@ -229,7 +403,9 @@ async def create_project(name:str, db: AsyncSession = Depends(get_db), current_u
     await db.flush()  # Flush to get the new project ID 
     new_project_member = ProjectMember(
         project_id=new_project.id,
-        user_id=UUID(current_user_context.user_id)
+        user_id=UUID(current_user_context.user_id),
+        tenant_id=UUID(current_user_context.tenant_id),
+        role=ProjectRoleEnum.admin,
     )
     db.add(new_project_member)
     await db.commit()

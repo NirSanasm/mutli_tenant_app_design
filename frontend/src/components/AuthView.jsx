@@ -1,33 +1,80 @@
 // frontend/src/components/AuthView.jsx
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { api } from '../services/api';
-import { Shield, Sparkles, Key, Mail, Lock, UserPlus, LogIn, CheckCircle2, Copy } from 'lucide-react';
-
-function generateUUID() {
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
-    const r = (Math.random() * 16) | 0;
-    const v = c === 'x' ? r : (r & 0x3) | 0x8;
-    return v.toString(16);
-  });
-}
+import {
+  slugifySubdomain,
+  getSubdomainFromUrl,
+  buildTenantUrl,
+} from '../utils/subdomain';
+import {
+  Shield,
+  Building2,
+  Globe,
+  Mail,
+  Lock,
+  UserPlus,
+  LogIn,
+  CheckCircle2,
+  Key,
+  Sparkles,
+  ExternalLink,
+  AlertCircle,
+  RefreshCw,
+} from 'lucide-react';
 
 export function AuthView() {
-  const { login, register } = useAuth();
+  const { login, register, subdomain, tenantInfo, changeSubdomain } = useAuth();
   const toast = useToast();
 
+  const urlSubdomain = getSubdomainFromUrl();
   const [mode, setMode] = useState('login'); // 'login' | 'register' | 'accept-invite'
+
+  // Form states
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [tenantId, setTenantId] = useState('');
+  const [workspaceSlug, setWorkspaceSlug] = useState(urlSubdomain || subdomain || '');
+  const [orgName, setOrgName] = useState('');
   const [inviteToken, setInviteToken] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const handleQuickNewTenant = () => {
-    const newId = generateUUID();
-    setTenantId(newId);
-    toast.info('Generated new Tenant UUID!');
+  // Subdomain availability check state for registration
+  const [slugAvailability, setSlugAvailability] = useState(null); // null | { available: bool, checking: bool }
+  const [autoSlug, setAutoSlug] = useState(true);
+
+  // Sync workspace slug if subdomain changes
+  useEffect(() => {
+    if (urlSubdomain) {
+      setWorkspaceSlug(urlSubdomain);
+    } else if (subdomain) {
+      setWorkspaceSlug(subdomain);
+    }
+  }, [urlSubdomain, subdomain]);
+
+  // Handle Org Name changes in Registration (auto-generate clean subdomain)
+  const handleOrgNameChange = (val) => {
+    setOrgName(val);
+    if (autoSlug) {
+      const generated = slugifySubdomain(val);
+      setWorkspaceSlug(generated);
+      checkAvailability(generated);
+    }
+  };
+
+  // Real-time subdomain availability checker
+  const checkAvailability = async (slug) => {
+    if (!slug || slug.length < 2) {
+      setSlugAvailability(null);
+      return;
+    }
+    setSlugAvailability((prev) => ({ ...prev, checking: true }));
+    try {
+      const res = await api.tenants.checkAvailability(slug);
+      setSlugAvailability({ available: res.available, checking: false });
+    } catch {
+      setSlugAvailability(null);
+    }
   };
 
   const handleSubmit = async (e) => {
@@ -36,28 +83,53 @@ export function AuthView() {
 
     try {
       if (mode === 'login') {
-        if (!email || !password || !tenantId) {
-          toast.error('Please fill in email, password, and tenant ID');
+        const targetSlug = urlSubdomain || workspaceSlug.trim().toLowerCase();
+        if (!targetSlug) {
+          toast.error('Please specify your organization workspace subdomain');
           setLoading(false);
           return;
         }
-        await login(email, password, tenantId);
-        toast.success('Welcome back! Successfully authenticated.');
+        if (!email || !password) {
+          toast.error('Please enter your email and password');
+          setLoading(false);
+          return;
+        }
+
+        await login(email, password, targetSlug);
+        toast.success(`Welcome back! Signed in to ${targetSlug}.`);
       } else if (mode === 'register') {
-        if (!email || !password || !tenantId) {
-          toast.error('Please fill in email, password, and tenant ID');
+        const cleanSlug = workspaceSlug.trim().toLowerCase();
+        if (!orgName.trim()) {
+          toast.error('Please enter your organization name');
           setLoading(false);
           return;
         }
-        await register(email, password, tenantId);
-        toast.success('Tenant account created successfully!');
+        if (!cleanSlug) {
+          toast.error('Please enter a workspace subdomain for your organization');
+          setLoading(false);
+          return;
+        }
+        if (!email || !password) {
+          toast.error('Please enter an admin email and password');
+          setLoading(false);
+          return;
+        }
+
+        await register({
+          email,
+          password,
+          organizationName: orgName.trim(),
+          subdomain: cleanSlug,
+        });
+
+        toast.success(`Organization ${orgName} registered successfully!`);
       } else if (mode === 'accept-invite') {
         if (!inviteToken || !password) {
           toast.error('Please enter the invite token and new password');
           setLoading(false);
           return;
         }
-        const res = await api.invitations.accept(inviteToken, password);
+        await api.invitations.accept(inviteToken, password);
         toast.success('Account created from invitation! You can now sign in.');
         setMode('login');
       }
@@ -82,35 +154,92 @@ export function AuthView() {
         className="glass-panel"
         style={{
           width: '100%',
-          maxWidth: '460px',
-          padding: '2.5rem 2rem',
+          maxWidth: '480px',
+          padding: '2.5rem 2.25rem',
           position: 'relative',
         }}
       >
         {/* Header */}
-        <div style={{ textAlign: 'center', marginBottom: '2rem' }}>
+        <div style={{ textAlign: 'center', marginBottom: '1.75rem' }}>
           <div
             style={{
-              width: '54px',
-              height: '54px',
+              width: '56px',
+              height: '56px',
               borderRadius: '16px',
               background: 'linear-gradient(135deg, #6366f1, #06b6d4)',
               display: 'inline-flex',
               alignItems: 'center',
               justifyContent: 'center',
               marginBottom: '1rem',
-              boxShadow: '0 8px 20px rgba(99, 102, 241, 0.4)',
+              boxShadow: '0 8px 24px rgba(99, 102, 241, 0.45)',
             }}
           >
             <Shield size={28} color="#ffffff" />
           </div>
-          <h1 style={{ fontSize: '1.65rem', fontWeight: 800, letterSpacing: '-0.02em', color: '#fff' }}>
+          <h1 style={{ fontSize: '1.75rem', fontWeight: 800, letterSpacing: '-0.025em', color: '#fff' }}>
             Nexus Workspace
           </h1>
           <p style={{ color: 'var(--text-secondary)', fontSize: '0.875rem', marginTop: '0.35rem' }}>
-            Multi-Tenant Enterprise Task Architecture
+            Multi-Tenant Enterprise Task Platform
           </p>
         </div>
+
+        {/* Dynamic Subdomain Banner if accessed via subdomain */}
+        {urlSubdomain && (
+          <div
+            style={{
+              background: 'rgba(99, 102, 241, 0.08)',
+              border: '1px solid rgba(99, 102, 241, 0.25)',
+              borderRadius: 'var(--radius-md)',
+              padding: '0.85rem 1rem',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              marginBottom: '1.5rem',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+              <div
+                style={{
+                  width: '32px',
+                  height: '32px',
+                  borderRadius: '8px',
+                  background: 'rgba(99, 102, 241, 0.2)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  color: '#818cf8',
+                }}
+              >
+                <Building2 size={18} />
+              </div>
+              <div>
+                <div style={{ fontWeight: 700, fontSize: '0.925rem', color: '#fff' }}>
+                  {tenantInfo?.name || urlSubdomain}
+                </div>
+                <div style={{ fontSize: '0.75rem', color: '#a5b4fc', fontFamily: 'var(--font-mono)' }}>
+                  {urlSubdomain}.localhost
+                </div>
+              </div>
+            </div>
+            <span
+              style={{
+                fontSize: '0.7rem',
+                background: 'rgba(16, 185, 129, 0.15)',
+                color: '#34d399',
+                border: '1px solid rgba(16, 185, 129, 0.3)',
+                padding: '2px 8px',
+                borderRadius: '12px',
+                fontWeight: 600,
+                display: 'flex',
+                alignItems: 'center',
+                gap: '4px',
+              }}
+            >
+              <CheckCircle2 size={11} /> Workspace Verified
+            </span>
+          </div>
+        )}
 
         {/* Tab switch */}
         <div
@@ -158,50 +287,149 @@ export function AuthView() {
               fontWeight: 600,
             }}
           >
-            <Key size={14} /> Accept Invite
+            <Key size={14} /> Invite Token
           </button>
         </div>
 
         {/* Form */}
         <form onSubmit={handleSubmit}>
-          {mode !== 'accept-invite' && (
+          {/* Mode: REGISTER - Organization details */}
+          {mode === 'register' && (
+            <>
+              <div className="form-group">
+                <label className="form-label">
+                  <span>Organization Name</span>
+                </label>
+                <div style={{ position: 'relative' }}>
+                  <input
+                    type="text"
+                    className="form-input"
+                    placeholder="e.g. Acme Corporation"
+                    value={orgName}
+                    onChange={(e) => handleOrgNameChange(e.target.value)}
+                    required
+                  />
+                </div>
+              </div>
+
+              <div className="form-group">
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    marginBottom: '0.35rem',
+                  }}
+                >
+                  <label className="form-label" style={{ marginBottom: 0 }}>
+                    <span>Workspace Subdomain</span>
+                  </label>
+                  {slugAvailability && (
+                    <span
+                      style={{
+                        fontSize: '0.725rem',
+                        fontWeight: 600,
+                        color: slugAvailability.available ? '#34d399' : '#f87171',
+                      }}
+                    >
+                      {slugAvailability.checking
+                        ? 'Checking...'
+                        : slugAvailability.available
+                        ? '✓ Subdomain Available'
+                        : '✗ Already Taken'}
+                    </span>
+                  )}
+                </div>
+                <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+                  <input
+                    type="text"
+                    className="form-input"
+                    placeholder="e.g. acme"
+                    value={workspaceSlug}
+                    onChange={(e) => {
+                      setAutoSlug(false);
+                      const clean = slugifySubdomain(e.target.value);
+                      setWorkspaceSlug(clean);
+                      checkAvailability(clean);
+                    }}
+                    required
+                    style={{
+                      fontFamily: 'var(--font-mono)',
+                      fontSize: '0.85rem',
+                      paddingRight: '110px',
+                    }}
+                  />
+                  <span
+                    style={{
+                      position: 'absolute',
+                      right: '12px',
+                      color: 'var(--text-muted)',
+                      fontSize: '0.8rem',
+                      fontFamily: 'var(--font-mono)',
+                      pointerEvents: 'none',
+                    }}
+                  >
+                    .localhost:5173
+                  </span>
+                </div>
+                <span style={{ fontSize: '0.725rem', color: 'var(--text-muted)' }}>
+                  Your team will access their workspace at{' '}
+                  <strong style={{ color: '#818cf8' }}>
+                    {workspaceSlug || 'workspace'}.localhost:5173
+                  </strong>
+                </span>
+              </div>
+            </>
+          )}
+
+          {/* Mode: LOGIN - Workspace selector (only shown when NOT on a subdomain) */}
+          {mode === 'login' && !urlSubdomain && (
             <div className="form-group">
               <label className="form-label">
-                <span>Tenant UUID</span>
-                {mode === 'register' && (
-                  <button
-                    type="button"
-                    onClick={handleQuickNewTenant}
-                    className="btn btn-ghost btn-sm"
-                    style={{ padding: '0 4px', fontSize: '0.75rem', color: '#38bdf8' }}
-                  >
-                    <Sparkles size={12} /> Auto-Generate New
-                  </button>
-                )}
+                <span>Organization Workspace</span>
               </label>
-              <div style={{ position: 'relative' }}>
+              <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
                 <input
                   type="text"
                   className="form-input"
-                  placeholder="e.g. 550e8400-e29b-41d4-a716-446655440000"
-                  value={tenantId}
-                  onChange={(e) => setTenantId(e.target.value.trim())}
+                  placeholder="e.g. acme"
+                  value={workspaceSlug}
+                  onChange={(e) => {
+                    const clean = slugifySubdomain(e.target.value);
+                    setWorkspaceSlug(clean);
+                    changeSubdomain(clean);
+                  }}
                   required
-                  style={{ fontFamily: 'var(--font-mono)', fontSize: '0.825rem' }}
+                  style={{
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: '0.85rem',
+                    paddingRight: '110px',
+                  }}
                 />
+                <span
+                  style={{
+                    position: 'absolute',
+                    right: '12px',
+                    color: 'var(--text-muted)',
+                    fontSize: '0.8rem',
+                    fontFamily: 'var(--font-mono)',
+                    pointerEvents: 'none',
+                  }}
+                >
+                  .localhost
+                </span>
               </div>
               <span style={{ fontSize: '0.725rem', color: 'var(--text-muted)' }}>
-                {mode === 'register'
-                  ? 'All users within this Tenant ID will share isolated workspaces.'
-                  : 'Enter your organization’s Tenant UUID.'}
+                Enter your team's workspace slug (e.g. <code>acme</code>).
               </span>
             </div>
           )}
 
+          {/* Invite Token Input */}
           {mode === 'accept-invite' && (
             <div className="form-group">
               <label className="form-label">
-                <span>Invite Token</span>
+                <span>Invitation Token</span>
               </label>
               <input
                 type="text"
@@ -213,15 +441,16 @@ export function AuthView() {
                 style={{ fontFamily: 'var(--font-mono)' }}
               />
               <span style={{ fontSize: '0.725rem', color: 'var(--text-muted)' }}>
-                Tokens are sent via email or generated by your tenant admin.
+                Tokens are sent via email or provided by your organization administrator.
               </span>
             </div>
           )}
 
+          {/* Email input for Login and Register */}
           {mode !== 'accept-invite' && (
             <div className="form-group">
               <label className="form-label">
-                <span>Email Address</span>
+                <span>{mode === 'register' ? 'Admin Email Address' : 'Email Address'}</span>
               </label>
               <input
                 type="email"
@@ -234,6 +463,7 @@ export function AuthView() {
             </div>
           )}
 
+          {/* Password */}
           <div className="form-group">
             <label className="form-label">
               <span>{mode === 'accept-invite' ? 'Choose New Password' : 'Password'}</span>
@@ -258,11 +488,12 @@ export function AuthView() {
               'Processing...'
             ) : mode === 'login' ? (
               <>
-                <LogIn size={16} /> Sign In to Tenant
+                <LogIn size={16} />{' '}
+                {tenantInfo?.name ? `Sign In to ${tenantInfo.name}` : 'Sign In to Workspace'}
               </>
             ) : mode === 'register' ? (
               <>
-                <UserPlus size={16} /> Create Account
+                <UserPlus size={16} /> Create Workspace & Account
               </>
             ) : (
               <>
@@ -271,6 +502,31 @@ export function AuthView() {
             )}
           </button>
         </form>
+
+        {/* Helper for local dev: jump to subdomain URL */}
+        {mode === 'login' && !urlSubdomain && workspaceSlug && (
+          <div
+            style={{
+              marginTop: '1.25rem',
+              textAlign: 'center',
+              fontSize: '0.8rem',
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <a
+              href={buildTenantUrl(workspaceSlug)}
+              style={{
+                color: '#818cf8',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '4px',
+                textDecoration: 'none',
+              }}
+            >
+              Open dedicated workspace domain <ExternalLink size={12} />
+            </a>
+          </div>
+        )}
 
         {/* Security badge footer */}
         <div
@@ -287,7 +543,7 @@ export function AuthView() {
           }}
         >
           <Shield size={14} color="#10b981" />
-          <span>PostgreSQL Row-Level Security (RLS) Protected</span>
+          <span>PostgreSQL Row-Level Security & Subdomain Tenant Isolation</span>
         </div>
       </div>
     </div>

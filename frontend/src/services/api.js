@@ -1,4 +1,5 @@
 // frontend/src/services/api.js
+import { getActiveSubdomain } from '../utils/subdomain';
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000';
 
@@ -15,6 +16,11 @@ async function request(endpoint, options = {}) {
   const headers = {
     ...options.headers,
   };
+
+  const activeSubdomain = getActiveSubdomain();
+  if (activeSubdomain && !headers['X-Tenant-Slug']) {
+    headers['X-Tenant-Slug'] = activeSubdomain;
+  }
 
   if (token && !headers['Authorization']) {
     headers['Authorization'] = `Bearer ${token}`;
@@ -51,11 +57,18 @@ async function request(endpoint, options = {}) {
 export const api = {
   // Authentication
   auth: {
-    login: async (email, password, tenantId) => {
+    login: async (email, password, subdomain = null, tenantId = null) => {
       const params = new URLSearchParams();
       params.append('username', email);
       params.append('password', password);
-      params.append('tenant_id', tenantId);
+      
+      const slug = subdomain || getActiveSubdomain();
+      if (slug) {
+        params.append('subdomain', slug);
+      }
+      if (tenantId) {
+        params.append('tenant_id', tenantId);
+      }
 
       const data = await request('/token', {
         method: 'POST',
@@ -67,22 +80,47 @@ export const api = {
       return data;
     },
 
-    register: async (email, password, tenantId, tenantName = '') => {
+    register: async (arg1, arg2, arg3, arg4) => {
+      // Support object payload or positional parameters:
+      // register({ email, password, tenantName, subdomain, tenantId }) OR
+      // register(email, password, tenantId, tenantName)
+      let payload = {};
+      if (typeof arg1 === 'object' && arg1 !== null) {
+        payload = {
+          email: arg1.email,
+          password: arg1.password,
+          tenant_name: arg1.tenantName || arg1.tenant_name,
+          subdomain: arg1.subdomain || undefined,
+          tenant_id: arg1.tenantId || arg1.tenant_id || undefined,
+        };
+      } else {
+        payload = {
+          email: arg1,
+          password: arg2,
+          tenant_id: arg3 || undefined,
+          tenant_name: arg4 || (arg3 ? `Tenant-${String(arg3).substring(0, 8)}` : 'My Organization'),
+        };
+      }
+
       return request('/register', {
         method: 'POST',
-        body: {
-          email,
-          password,
-          tenant_id: tenantId,
-          // tenant_name is required by the backend (UserCreate model).
-          // Falls back to the first segment of tenantId if not supplied.
-          tenant_name: tenantName || `Tenant-${tenantId.substring(0, 8)}`,
-        },
+        body: payload,
       });
     },
 
     getMe: async () => {
       return request('/users/me');
+    },
+  },
+
+  // Tenants & Subdomain resolution
+  tenants: {
+    getBySubdomain: async (subdomain) => {
+      return request(`/tenants/by-subdomain/${encodeURIComponent(subdomain)}`);
+    },
+
+    checkAvailability: async (subdomain) => {
+      return request(`/tenants/check-subdomain/${encodeURIComponent(subdomain)}`);
     },
   },
 

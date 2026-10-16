@@ -31,9 +31,10 @@ def create_access_token(data: dict, expires_delta: timedelta | None = None):
     return encoded_jwt
 
 class SecurityContext:
-    def __init__(self, tenant_id: str, user_id: str):
+    def __init__(self, tenant_id: str, user_id: str, tenant_subdomain: str | None = None):
         self.tenant_id = tenant_id
         self.user_id = user_id
+        self.tenant_subdomain = tenant_subdomain
 
 async def get_current_user_context(token: Annotated[str, Depends(oauth2_scheme)]) -> SecurityContext:
     credentials_exception = HTTPException(
@@ -45,12 +46,13 @@ async def get_current_user_context(token: Annotated[str, Depends(oauth2_scheme)]
         payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
         user_id: str = payload.get("sub")
         tenant_id: str = payload.get("tenant_id")
+        tenant_subdomain: str | None = payload.get("tenant_subdomain")
         if user_id is None or tenant_id is None:
             raise credentials_exception
     except JWTError:
         raise credentials_exception
     
-    return SecurityContext(tenant_id=tenant_id, user_id=user_id)
+    return SecurityContext(tenant_id=tenant_id, user_id=user_id, tenant_subdomain=tenant_subdomain)
 
 # async def get_db(context: Annotated[SecurityContext, Depends(get_current_user_context)]) -> AsyncGenerator[AsyncSession, None]:
 #     async with async_session() as session:
@@ -67,11 +69,6 @@ async def get_db(context: Annotated[SecurityContext, Depends(get_current_user_co
         # Set the variables
         await session.execute(text("SELECT set_config('app.current_tenant_id', :tenant_id, false)"), {"tenant_id": str(context.tenant_id)})
         await session.execute(text("SELECT set_config('app.current_user_id', :user_id, false)"), {"user_id": str(context.user_id)})
-        
-        # TEMPORARY DEBUG: Ask Postgres what it thinks the variables are in THIS session
-        tenant_check = await session.execute(text("SELECT current_setting('app.current_tenant_id', true)"))
-        print(f"🔍 DEBUG RLS -> Postgres sees tenant: {tenant_check.scalar()}")
-        
         yield session
 
 async def get_db_public() -> AsyncGenerator[AsyncSession, None]:

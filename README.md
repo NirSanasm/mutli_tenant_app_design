@@ -1,4 +1,4 @@
-﻿# Multi-Tenant Task Platform
+# Multi-Tenant Task Platform
 
 A production-style **multi-tenant task management API** built with FastAPI and PostgreSQL.
 
@@ -179,7 +179,18 @@ npm install
 npm run dev
 ```
 
-Frontend runs at **http://localhost:5173** and proxies API calls to port 8000.
+Frontend runs at **http://localhost:5173** (or any workspace subdomain like **http://acme.localhost:5173**) and proxies API calls to port 8000.
+
+---
+
+## Dynamic Subdomain Multi-Tenancy
+
+Tenants represent organizations. Each tenant has a dedicated, URL-safe **subdomain slug** (e.g. `acme`):
+
+- **In local dev**: Access directly at `http://<subdomain>.localhost:5173` (e.g., `http://acme.localhost:5173`). Modern browsers automatically route `*.localhost` to `127.0.0.1` with zero hosts file editing required.
+- **In production**: Subdomains like `https://acme.taskflow.app` route to the app. The backend extracts the tenant from the `Host` / `X-Forwarded-Host` header or `X-Tenant-Slug` header.
+- **No UUIDs in login**: Users never need to remember or input a raw `tenant_id` UUID. When visiting their organization's subdomain, they enter only their **Email** and **Password**.
+- **Self-service registration**: Creating an account prompts for Organization Name and generates/validates a unique subdomain slug in real-time.
 
 ---
 
@@ -187,9 +198,11 @@ Frontend runs at **http://localhost:5173** and proxies API calls to port 8000.
 
 | Method | Endpoint | Auth | Description |
 |---|---|---|---|
-| `POST` | `/register` | ❌ | Register a new user (creates a new tenant). Body: `email`, `password`, `tenant_id`, `tenant_name` |
-| `POST` | `/token` | ❌ | Login — returns JWT. Form fields: `username`, `password`, `tenant_id` |
-| `GET` | `/users/me` | ✅ | Get current user profile |
+| `GET` | `/tenants/by-subdomain/{subdomain}` | ❌ | Public lookup: resolve organization details from a subdomain slug |
+| `GET` | `/tenants/check-subdomain/{subdomain}` | ❌ | Real-time validation: check if a subdomain is valid and available |
+| `POST` | `/register` | ❌ | Register a new organization and admin user. Body: `email`, `password`, `tenant_name`, `subdomain` |
+| `POST` | `/token` | ❌ | Login — returns JWT. Accepts `username` (email), `password`, and optional `subdomain` / `Host` header |
+| `GET` | `/users/me` | ✅ | Get current user profile (includes `tenant_name` and `tenant_subdomain`) |
 | `GET` | `/users` | ✅ | List all users in your tenant |
 | `GET` | `/projects` | ✅ | List all projects you are a member of |
 | `GET` | `/projects/{project_id}` | ✅ | Get a single project by ID |
