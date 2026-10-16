@@ -78,6 +78,15 @@ class InviteAccept(BaseModel):
     token:str
     password: str
 
+class ProjectResponse(BaseModel):
+    id: UUID
+    tenant_id: UUID
+    name: str
+
+    class Config:
+        from_attributes = True
+
+
 class TaskResponse(BaseModel):
     id: UUID
     title: str
@@ -85,9 +94,8 @@ class TaskResponse(BaseModel):
     assignee_id: UUID | None
     status: str
 
-
     class Config:
-        from_attributes = True 
+        from_attributes = True
 
 
 class ProjectMemberCreate(BaseModel):
@@ -183,11 +191,30 @@ async def get_tenant_users(
     result = await db.execute(select(User))
     return result.scalars().all()
 
-@app.get("/projects")
+@app.get("/projects", response_model=list[ProjectResponse])
 async def get_projects(db: AsyncSession = Depends(get_db)):
-    from models import Project
     result = await db.execute(select(Project))
     return result.scalars().all()
+
+
+@app.get("/projects/{project_id}", response_model=ProjectResponse)
+async def get_project(
+    project_id: UUID,
+    db: AsyncSession = Depends(get_db),
+):
+    """Fetch a single project by ID.
+
+    RLS enforces tenant isolation — a project belonging to another tenant
+    returns 404 (not 403) to avoid leaking existence information.
+    """
+    result = await db.execute(select(Project).where(Project.id == project_id))
+    project = result.scalar_one_or_none()
+    if not project:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Project not found or you do not have access",
+        )
+    return project
 
 
 @app.post("/create_project")
@@ -430,12 +457,30 @@ async def delete_project_member(
 
 # TASK SECTION
 
-@app.get("/tasks")
+@app.get("/tasks", response_model=list[TaskResponse])
 async def get_tasks(db: AsyncSession = Depends(get_db)):
-    from models import Task
     result = await db.execute(select(Task))
     return result.scalars().all()
 
+
+@app.get("/tasks/{task_id}", response_model=TaskResponse)
+async def get_task(
+    task_id: UUID,
+    db: AsyncSession = Depends(get_db),
+):
+    """Fetch a single task by ID.
+
+    RLS enforces both tenant isolation and project membership — a task from
+    another tenant or a project the caller is not a member of returns 404.
+    """
+    result = await db.execute(select(Task).where(Task.id == task_id))
+    task = result.scalar_one_or_none()
+    if not task:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Task not found or you do not have access",
+        )
+    return task
 
 
 @app.post("/tasks", response_model=TaskResponse, status_code=status.HTTP_201_CREATED)

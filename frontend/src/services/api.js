@@ -67,13 +67,16 @@ export const api = {
       return data;
     },
 
-    register: async (email, password, tenantId) => {
+    register: async (email, password, tenantId, tenantName = '') => {
       return request('/register', {
         method: 'POST',
         body: {
           email,
           password,
           tenant_id: tenantId,
+          // tenant_name is required by the backend (UserCreate model).
+          // Falls back to the first segment of tenantId if not supplied.
+          tenant_name: tenantName || `Tenant-${tenantId.substring(0, 8)}`,
         },
       });
     },
@@ -94,6 +97,10 @@ export const api = {
   projects: {
     list: async () => {
       return request('/projects');
+    },
+
+    get: async (projectId) => {
+      return request(`/projects/${projectId}`);
     },
 
     create: async (name) => {
@@ -135,6 +142,10 @@ export const api = {
   tasks: {
     list: async () => {
       return request('/tasks');
+    },
+
+    get: async (taskId) => {
+      return request(`/tasks/${taskId}`);
     },
 
     create: async (title, projectId, assigneeId = null) => {
