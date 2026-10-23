@@ -114,8 +114,7 @@ class Task(Base):
     assignee = relationship("User", back_populates="assigned_tasks")
 
     __table_args__ = (
-        Index("idx_tasks_tenant_id", "tenant_id", "project_id"),
-        Index("idx_tasks_project_id","tenant_id", "project_id")
+        Index("idx_tasks_tenant_project", "tenant_id", "project_id"),
     )
 
 

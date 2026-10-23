@@ -96,26 +96,28 @@ export function AuthProvider({ children }) {
     return currentUser;
   };
 
-  const register = async (registerData) => {
+  const register = async (registerData, legacyPassword, legacyTenantId, legacyTenantName) => {
     // registerData can be { email, password, organizationName, subdomain }
-    // or legacy (email, password, tenantId, tenantName)
+    // or legacy positional: register(email, password, tenantId, tenantName)
     let res;
     let targetSlug = '';
+    let userEmail, userPass;
 
-    if (typeof registerData === 'object') {
+    if (typeof registerData === 'object' && registerData !== null) {
+      userEmail = registerData.email;
+      userPass = registerData.password;
       res = await api.auth.register({
-        email: registerData.email,
-        password: registerData.password,
+        email: userEmail,
+        password: userPass,
         tenantName: registerData.organizationName || registerData.tenantName || registerData.tenant_name,
         subdomain: registerData.subdomain,
       });
       targetSlug = res.tenant_subdomain || registerData.subdomain;
     } else {
-      const email = arguments[0];
-      const password = arguments[1];
-      const tId = arguments[2];
-      const tName = arguments[3];
-      res = await api.auth.register(email, password, tId, tName);
+      // Legacy positional-argument form: register(email, password, tenantId, tenantName)
+      userEmail = registerData;
+      userPass = legacyPassword;
+      res = await api.auth.register(userEmail, userPass, legacyTenantId, legacyTenantName);
       targetSlug = res.tenant_subdomain;
     }
 
@@ -125,8 +127,6 @@ export function AuthProvider({ children }) {
     }
 
     // Automatically log in after registration
-    const userEmail = typeof registerData === 'object' ? registerData.email : arguments[0];
-    const userPass = typeof registerData === 'object' ? registerData.password : arguments[1];
     return await login(userEmail, userPass, targetSlug);
   };
 

@@ -4,7 +4,7 @@ from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, text
-from datetime import timedelta, datetime
+from datetime import timedelta, datetime, timezone
 from uuid import UUID, uuid4
 from pydantic import BaseModel, EmailStr
 from contextlib import asynccontextmanager
@@ -21,7 +21,7 @@ from dependencies import (
     SecurityContext,
     get_current_user_context
 )
-import datetime
+import datetime as dt_module  # used only for datetime.datetime.utcnow() in invitations
 from utils import generate_invite_token, hash_token, send_invite_email
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
@@ -680,7 +680,7 @@ async def add_task_to_project(
     user_member_result = await db.execute(
         select(ProjectMember).where(
             ProjectMember.project_id == task_in.project_id,
-            ProjectMember.user_id == current_user_context.user_id
+            ProjectMember.user_id == UUID(current_user_context.user_id)
         )
     )
     if not user_member_result.scalar_one_or_none():
@@ -735,7 +735,7 @@ async def delete_task(
     member_result = await db.execute(
         select(ProjectMember).where(
             ProjectMember.project_id == task.project_id,
-            ProjectMember.user_id == current_user_context.user_id
+            ProjectMember.user_id == UUID(current_user_context.user_id)
         )
     )
 
@@ -776,7 +776,7 @@ async def update_task(
         await db.execute(
             select(ProjectMember).where(
                 ProjectMember.project_id == task.project_id,
-                ProjectMember.user_id == current_user_context.user_id,
+                ProjectMember.user_id == UUID(current_user_context.user_id),
             )
         )
     ).scalar_one_or_none()
@@ -815,9 +815,13 @@ async def update_task(
                 "Only managers and admins can change the assignee"
             )
 
-    task.title = task_in.title
-    task.assignee_id = task_in.assignee_id
-    task.status = task_in.status
+    # Only update fields that were explicitly provided (not None)
+    if task_in.title is not None:
+        task.title = task_in.title
+    if task_in.assignee_id is not None:
+        task.assignee_id = task_in.assignee_id
+    if task_in.status is not None:
+        task.status = task_in.status
 
     await db.commit()
     await db.refresh(task)
@@ -833,19 +837,15 @@ async def create_invitation(
     db: AsyncSession = Depends(get_db),
     current_user: SecurityContext = Depends(get_current_user_context)
 ):
-    # query if user is admin in the tenant
-    result = await db.execute(
-        select(ProjectMember).where(
-            ProjectMember.user_id == UUID(current_user.user_id),
-            ProjectMember.role == ProjectRoleEnum.admin
-        )
+    # Only tenant admins can send invitations — check tenant_role on the User row
+    user_result = await db.execute(
+        select(User).where(User.id == UUID(current_user.user_id))
     )
-
-    admin_member = result.scalar_one_or_none()
-    if not admin_member:
+    current_user_obj = user_result.scalar_one_or_none()
+    if not current_user_obj or current_user_obj.tenant_role != UserRoleEnum.admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only admins can create invitations"
+            detail="Only tenant admins can create invitations"
         )
 
     existing = await db.execute(
@@ -859,7 +859,7 @@ async def create_invitation(
             detail="User with this email already exists"
         )
     raw_token, token_hash = generate_invite_token()
-    expires_at = datetime.datetime.utcnow() + timedelta(days=7)
+    expires_at = dt_module.datetime.utcnow() + timedelta(days=7)
 
     stmt = (pg_insert(Invitation).values(
         tenant_id = current_user.tenant_id,
@@ -869,7 +869,7 @@ async def create_invitation(
         token_hash = token_hash,
         status = InvitationStatusEnum.pending,
         expires_at = expires_at,
-        created_at = datetime.datetime.utcnow(),
+        created_at = dt_module.datetime.utcnow(),
     )
     .on_conflict_do_update(
         index_elements=["tenant_id", "email"],
